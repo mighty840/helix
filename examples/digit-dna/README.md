@@ -36,3 +36,26 @@ cargo run --release -p helix-dense --example recovery -- examples/digit-dna/digi
 ```
 
 A picture takes about 1.1 million instructions.
+
+## Measured
+
+`digit-primers.dna` was read back and run on all 10,000 MNIST test pictures, which had no part in training or in
+choosing the network: 9,881 right, 98.81%.
+
+How often a whole strand came back exactly, by letters damaged and copies read. Everything else was refused; no test
+returned a wrong network. The damage is simulated: wrong, missing and extra letters in the proportions seen in real
+nanopore reads, up to 25 letters lost at each end, in either direction.
+
+| Letters damaged | 1 copy | 3 copies | 5, 10 or 20 copies |
+|---|---|---|---|
+| 1% | 200 of 200 | 200 of 200 | all |
+| 2% | 49 of 64 | 200 of 200 | all |
+| 4% | 0 of 44 | 200 of 200 | all |
+| 6% | 0 of 40 | 148 of 169 | all |
+
+Each of the 39,680 possible single wrong, missing or extra letters is repaired from one copy.
+
+DNA circuits that recognise handwritten digits chemically, in a test tube, are earlier work by the Qian lab at Caltech
+([2018](https://www.caltech.edu/about/news/test-tube-artificial-neural-network-recognizes-molecular-handwriting-82679),
+[2025](https://www.nature.com/articles/s41586-025-09479-w)). Here the DNA letters only store the network; a computer
+reads them and runs it.
