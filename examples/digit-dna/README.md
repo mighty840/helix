@@ -52,6 +52,10 @@ nanopore reads, up to 25 letters lost at each end, in either direction.
 | 2% | 49 of 64 | 200 of 200 | all |
 | 4% | 0 of 44 | 200 of 200 | all |
 | 6% | 0 of 40 | 148 of 169 | all |
+| Errors copied from real nanopore reads, about 5.5% | 9 of 55 | 128 of 144 | all |
+
+Plan on at least 5 copies read. The real error patterns come from strands of 110 letters, so they do not show how a
+5,000-letter read behaves.
 
 Each of the 39,680 possible single wrong, missing or extra letters is repaired from one copy.
 
