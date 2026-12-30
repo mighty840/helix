@@ -3,6 +3,7 @@ members = [
     "helix-isa",
     "helix-ecc",
     "helix-bio",
+    "helix-dense",
     "helix-asm",
     "helix-vm",
     "helix-sim",
@@ -24,9 +25,14 @@ clap = { version = "4", features = ["derive"] }
 helix-isa = { path = "helix-isa" }
 helix-ecc = { path = "helix-ecc" }
 helix-bio = { path = "helix-bio" }
+helix-dense = { path = "helix-dense" }
 
 [profile.dev]
 opt-level = 0
+
+# Repairing a 5,000-letter read is number crunching; keep the tests quick.
+[profile.dev.package.helix-dense]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

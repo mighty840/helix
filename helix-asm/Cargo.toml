@@ -16,6 +16,7 @@ clap.workspace = true
 helix-isa.workspace = true
 helix-ecc.workspace = true
 helix-bio.workspace = true
+helix-dense.workspace = true
 
 [dev-dependencies]
 helix-vm = { path = "../helix-vm" }

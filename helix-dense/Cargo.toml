@@ -1,0 +1,11 @@
+[package]
+name = "helix-dense"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+helix-isa.workspace = true
+helix-bio.workspace = true

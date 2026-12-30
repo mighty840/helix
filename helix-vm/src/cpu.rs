@@ -1,8 +1,11 @@
-use crate::memory::{MemError, Memory, MEM_SIZE};
+use crate::memory::{MemError, Memory};
 use helix_isa::{decode_instruction, DecodeError, Instruction};
 use thiserror::Error;
 
+/// Default instruction limit.
 pub const MAX_INSTRUCTIONS: u64 = 1_000_000;
+/// The same for programs from dense strands, which may be neural networks.
+pub const MAX_INSTRUCTIONS_DENSE: u64 = 5_000_000;
 pub const MAX_STACK_DEPTH: u16 = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,8 +31,16 @@ pub enum CpuError {
     Memory(#[from] MemError),
     #[error("decode error: {0}")]
     Decode(#[from] DecodeError),
-    #[error("instruction limit reached ({MAX_INSTRUCTIONS})")]
-    InstructionLimit,
+    #[error("instruction limit reached ({0})")]
+    InstructionLimit(u64),
+    #[error("the program left its {0} instructions without a HALT")]
+    LeftProgram(usize),
+    #[error(
+        "the input of {input} words does not fit below the data, which starts at address {base}"
+    )]
+    InputOverData { input: usize, base: usize },
+    #[error("the input of {input} words does not fit a memory of {memory} words")]
+    InputTooLong { input: usize, memory: usize },
 }
 
 /// Flags register bits.
@@ -46,11 +57,19 @@ pub struct Cpu {
     pub flags: Flags,
     pub memory: Memory,
     pub instr_count: u64,
+    /// Instructions after which `step` gives up, `MAX_INSTRUCTIONS` unless
+    /// changed.
+    pub max_instructions: u64,
+    /// Leaving the program is an error instead of a normal end. Off unless
+    /// changed; on for dense strands.
+    pub needs_halt: bool,
 }
 
 impl Cpu {
     pub fn new(memory: Memory) -> Self {
         Self {
+            max_instructions: MAX_INSTRUCTIONS,
+            needs_halt: false,
             regs: [0u16; 8],
             pc: 0,
             flags: Flags::default(),
@@ -78,10 +97,13 @@ impl Cpu {
 
     /// Execute a single instruction. Returns Err(CpuError::Halted) on HALT.
     pub fn step(&mut self, program: &[[helix_isa::Codon; 4]]) -> Result<(), CpuError> {
-        if self.instr_count >= MAX_INSTRUCTIONS {
-            return Err(CpuError::InstructionLimit);
+        if self.instr_count >= self.max_instructions {
+            return Err(CpuError::InstructionLimit(self.max_instructions));
         }
         if self.pc >= program.len() {
+            if self.needs_halt {
+                return Err(CpuError::LeftProgram(program.len()));
+            }
             return Err(CpuError::Halted);
         }
 
@@ -155,8 +177,7 @@ impl Cpu {
             }
             Instruction::Push(s) => {
                 let val = self.reg(s);
-                let depth = (MEM_SIZE as u16).saturating_sub(self.memory.sp);
-                if depth >= MAX_STACK_DEPTH {
+                if self.memory.stack_depth() >= MAX_STACK_DEPTH as usize {
                     return Err(CpuError::Trap(TrapCode::StackOverflow));
                 }
                 self.memory.push(val)?;
