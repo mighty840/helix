@@ -34,6 +34,7 @@ result
 | `helix-isa` | Instruction set, 4-codon encoding, GF tables |
 | `helix-ecc` | Reed-Solomon, TMR, SYNC marker pipeline |
 | `helix-bio` | Bio-safety linter and synonymous-codon optimizer |
+| `helix-dense` | Dense strand format: one strand for a program and its data, read back from damaged reads |
 | `helix-asm` | Assembler: `.hx` source → DNA string |
 | `helix-vm` | Virtual machine: DNA → execute |
 | `helix-sim` | Error-injection simulation and recovery metrics |
@@ -55,6 +56,24 @@ result
 3. **Reed-Solomon** — RS(10,8) over GF(2⁶) on the opcode codon of each instruction; corrects 1 wrong opcode codon per block of 8 instructions (operand codons are protected only by TMR)
 4. **TMR** — Triple Modular Redundancy: three copies back to back, split by length, majority vote per codon
 5. **Program checksum** (v0.2) — a CRC-16 footer over the program's canonical form, so a change that alters the program is refused instead of run. Strands from v0.1.x have no footer: read them with `--no-checksum`
+
+### Dense Strands (v0.3)
+
+A program and up to about 1,100 bytes of program and data together, such as the weights of a small
+neural network, fit one strand of 4,960 letters (SPEC.md section 14). One sparse parity-check code
+covers the whole strand, marker letters keep the reader in step after missing or extra letters,
+several noisy reads are combined, and a 32-bit checksum decides. All damage tests are simulated.
+
+```bash
+# program + weights file -> strand
+cargo run --release --bin helix-asm -- net.hx --dense --weights net.weights --letters 4960 -o net.dna
+# strand, or a file of damaged reads, + picture -> digit
+cargo run --release --bin helix-vm -- net.dna --dense --image images.idx --index 7
+# how often damaged reads are repaired (simulated)
+cargo run --release -p helix-dense --example recovery -- net.dna 100
+```
+
+`examples/digit-dna/` has a complete one: a network that reads handwritten digits, on 4,960 letters.
 
 ### Bio-Safety Constraints
 

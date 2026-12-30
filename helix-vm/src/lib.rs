@@ -1,4 +1,5 @@
 pub mod cpu;
+pub mod input;
 pub mod loader;
 pub mod memory;
 

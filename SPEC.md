@@ -23,6 +23,10 @@
 > (7.4), on by default; `--no-checksum` writes and reads v0.1.x strands, which
 > are then byte-identical to v0.1.1 output. `helix-sim` judges each run by
 > executing the recovered program (10.2).
+>
+> Added in v0.3: the dense strand format, one strand for a program and its data
+> (section 14, crate `helix-dense`). The v0.2 format is unchanged. The VM's memory
+> size and instruction limit became settings (9.1, 9.4).
 
 ## 1. Overview
 
@@ -185,7 +189,8 @@ instructions.
 | PUSH     | 0x10   | R    | SP--; memory[SP] = Rs1               |
 | POP      | 0x11   | R    | Rd = memory[SP]; SP++               |
 
-Memory is word-addressed (16-bit words). Address space: 1024 words (2 KB).
+Memory is word-addressed (16-bit words). Address space: 1024 words (2 KB) by
+default, up to 32,768 for a dense strand (section 14).
 Stack pointer (SP) is internal, initialized to top of memory.
 
 #### Immediate
@@ -650,7 +655,7 @@ The Helix VM decodes and executes DNA sequences in software.
 │  └────────┴──────────┴───────────────┘   │
 │                                         │
 │  ┌───────────────────────────────────┐   │
-│  │     Memory (1024 × 16-bit words)  │   │
+│  │ Memory (default 1024 16-bit words)│   │
 │  └───────────────────────────────────┘   │
 └─────────────────────────────────────────┘
 ```
@@ -685,7 +690,7 @@ The Helix VM decodes and executes DNA sequences in software.
 To prevent infinite loops (important for untrusted retrieved sequences):
 
 - **Max instructions**: configurable, default 1,000,000
-- **Max memory**: 1024 words (fixed)
+- **Max memory**: configurable, default 1024 words; a dense strand states its size
 - **Max stack depth**: 256 words
 
 ---
@@ -754,6 +759,19 @@ helix/
 │       ├── structure.rs    Secondary structure (palindrome/hairpin) detection
 │       ├── cell_safety.rs  Optional in-vivo constraints (ORFs, promoters, RE sites)
 │       └── optimizer.rs    Synonymous codon substitution engine
+├── helix-dense/            Dense strand format (section 14)
+│   └── src/
+│       ├── lib.rs
+│       ├── payload.rs      Program and data to bits
+│       ├── arith.rs        Arithmetic coding of the data
+│       ├── layout.rs       Place of every letter, sizes, checksum
+│       ├── gf4.rs, rng.rs  Field with four elements, generator
+│       ├── ldpc.rs         The error-correcting code
+│       ├── writer.rs       Program to strand
+│       ├── consensus.rs    Several reads to one
+│       ├── align.rs        Fitting a read to the strand
+│       ├── reader.rs       Reads to program
+│       └── channel.rs      Simulated damage, for tests
 ├── helix-ecc/              Error correction encoding and decoding
 │   └── src/
 │       ├── lib.rs
@@ -850,3 +868,220 @@ Export to a vendor format (FASTA), synthesis, storage (silica encapsulation,
 lyophilized, or TE buffer at -20°C), release and PCR amplification with Helix
 primers, sequencing, and decoding of the base-called reads. None of these
 steps has been carried out.
+
+---
+
+## 14. Dense Strand Format (v0.3)
+
+> Implemented in `helix-dense`. Software only: no dense strand has been made or
+> read, and every damage result is simulated.
+
+The block format of sections 6 and 7 spends 756 letters on 9 instructions. The
+dense format stores one copy of a program together with a section of small
+signed integers, such as the weights of a neural network, on one strand of at
+most 9,920 letters. 4,960 letters hold up to 1,113 bytes, or 1,007 bytes at
+protection level 6. One error-correcting code covers the whole strand, and one
+32-bit checksum decides whether a reading is accepted.
+
+Everything below is fixed by the format, except 14.7, which describes how this
+repository reads. All "random" choices come from one generator, so a second
+reader can be written from this section alone.
+
+### 14.1 Size and level
+
+A strand is `G` groups of 248 letters, `1 <= G <= 40`, plus optional primers
+outside the format. Each group has 2 blocks of 124 letters. The protection
+level `v`, 0 to 15, sets how many letters are parity:
+
+| Level | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 64ths `f` | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 12 | 14 | 17 | 21 | 28 | 38 |
+| Payload bytes at `G` = 20 | 1113 | 1095 | 1078 | 1060 | 1042 | 1024 | 1007 | 989 | 971 | 953 | 918 | 882 | 829 | 758 | 634 | 457 |
+
+With integer division: codeword length `n = 227 G`; information letters
+`k = (n - n * f / 64) / 4 * 4`; parity letters `m = n - k`. The information
+letters are `k / 4` bytes: the payload, zero bytes, and a 4-byte checksum, so
+`k / 4 - 4` payload bytes fit. The writer uses the highest level that fits. If no
+length is asked for, it takes the shortest strand that reaches level 9, or level
+13 on at most 10 groups.
+
+A letter is a number: A = 0, C = 1, G = 2, T = 3. A byte becomes four letters,
+high bits first.
+
+**Checksum:** CRC-32 (the one of zlib and PNG) over the byte `G`, the byte `v`,
+and all information bytes before the checksum (padding included), stored high
+byte first.
+
+### 14.2 Payload
+
+Bits are written high bit first. The last byte is filled up with zeros.
+
+1. Memory size, 3 bits: the program needs `1024 << value` words, value 0 to 5.
+2. Instructions. Each is a 5-bit opcode (section 3.3), then its operands in the
+   order of the assembler: 3 bits per register; an IMML or IMMH value as a sized
+   number with widths 2, 4, 6, 8; a jump offset as a sized signed number with
+   widths 3, 4, 6, 8; a TRAP code as 6 bits. A *sized number* is a 2-bit index
+   into the four widths, then the number in that many bits; the smallest width
+   that fits is used. SYNC and ECCP cannot be stored.
+3. Opcode 29 (SYNC, which has no use here) ends the program.
+4. Data mode, 2 bits: 0 no data, 1 plain, 2 coded. With mode 0 the payload ends.
+5. Number of values and base address, both sized with widths 3, 6, 10, 16; bits
+   per value `b` minus 1, 4 bits.
+6. The values, as `b`-bit two's complement. Plain: one after the other. Coded
+   (only for `b <= 8`): arithmetic coding, below. The writer uses coded if it
+   takes fewer bits than plain.
+
+**Coded data** is adaptive arithmetic coding (Witten, Neal and Cleary, 1987)
+with 32-bit registers `low = 0`, `high = 2^32 - 1`. There are `2^b` symbols, the
+value's bits read as an unsigned number. Every symbol starts with count 1. For a
+symbol with count `c`, sum `s` of all counts and sum `p` of the counts of smaller
+symbols, with `range = high - low + 1` and integer division:
+`high = low + range * (p + c) / s - 1`, `low = low + range * p / s`. Then, while
+one applies: if both are below `2^31`, output 0; if both are at least `2^31`,
+output 1 and subtract `2^31` from both; if `low >= 2^30` and `high < 3 * 2^30`,
+count one pending bit and subtract `2^30` from both; after each, double `low` and
+set `high = 2 high + 1`. Every output bit is followed by the pending bits, which
+are its opposite. After each symbol its count grows by 24; when the sum passes
+65,535, every count is halved, rounded up. At the end one more pending bit is
+counted, and the output is 0 if `low < 2^30`, else 1, followed by the pending
+bits. A reader takes bits after the end as zeros.
+
+A reader must refuse a payload that is not exactly what the writer would make
+from the program it decodes to.
+
+### 14.3 The generator
+
+xorshift32 on an unsigned 32-bit state: `x ^= x << 13; x ^= x >> 17;
+x ^= x << 5`; the new state is the output. `below(n)` is `output * n >> 32`,
+computed in 64 bits.
+
+### 14.4 The pattern of a strand
+
+A generator started with `0x48454C58` gives one output `r` for every letter of
+the strand, `p = 0, 1, 2, ...`. `base(p)` is bits 31-30 of `r`. The role of a
+letter depends on its place in its block, `q = p mod 124`:
+
+| Place | Role | Letter on the strand |
+|---|---|---|
+| `q` = 0 and 62 | seed: the two base-4 digits of the block's mask number `z` (0 to 15), high digit first | `base XOR digit` |
+| `q` = 12, 25, 37, 50, 74, 87, 99, 112 | marker | `base` |
+| `p mod 248` = 6 | header: in even groups the high base-4 digit of the level, in odd groups the low one | `base XOR digit` |
+| all others | code | `base XOR mask XOR codeword[i]` |
+
+On a strand of one group only the high digit of the level is written; a reader
+tries all four levels that begin with it, and the checksum decides.
+
+The mask of a code letter is `(z >> 2) * x XOR (z & 3) * y`, with `x` bits 29-28
+and `y` bits 27-26 of the same `r`, and `*` the multiplication of 14.5. The
+code letters, numbered `s = 0, 1, 2, ...` along the strand, carry codeword
+letter `i = s * stride mod n`, where `stride` is the first number from
+`n * 618 / 1000` upward that has no common factor with `n`.
+
+The markers let a reader find its place again after a missing or extra letter.
+
+### 14.5 The code
+
+A codeword is `k` information letters followed by `m` parity letters. The
+arithmetic is that of the field with four elements: addition is XOR, and
+2 * 2 = 3, 2 * 3 = 1, 3 * 3 = 2. There are `m` checks; the letters of a check,
+each times its coefficient, add up to 0.
+
+- Parity letter `i` is in check `i` and, except for the last, in check `i + 1`,
+  with coefficient 1. So check `i` gives parity letter `i`.
+- Information letter `j` is in three checks, or in two if `m >= 200` and `j` is a
+  multiple of 3.
+
+Which checks, is decided for `j = 0, 1, ...` with a generator started with
+`0x4C445043` and a *bag*, a list of checks that is empty at first. Two checks
+have *met* if they share a letter; checks `i` and `i + 1` have met from the
+start. For each check that a letter needs:
+
+1. Take the first check left in the bag that the letter does not have yet and
+   that has met none of the letter's checks.
+2. If there is none and fewer than `m` checks are left in the bag, add the
+   checks `0 ... m - 1` at the end of the bag in shuffled order (for
+   `i = m - 1` down to 1, swap entries `i` and `below(i + 1)` of the new part),
+   and do step 1 once more.
+3. If there is still none, take the first check left that the letter does not
+   have yet.
+4. Swap the chosen entry with the first one left in the bag, and remove it from
+   there. It has now met the letter's other checks.
+5. Its coefficient is `1 + below(3)`, except for the second check of a letter
+   with two: there it is `1 + (h + below(2)) mod 3`, `h` being the first
+   coefficient, so that the two differ.
+
+### 14.6 Masks and sequence rules
+
+The writer is free to choose each block's mask number. This one searches all
+choices for the strand with the fewest places where a run of equal letters
+reaches 3 or 4, among those that obey the limits of `helix-bio` for GC windows,
+homopolymer runs, dinucleotide repeats and palindromes, primers included. It checks
+GC windows and repeats from every letter; the scans of `helix-bio` skip some places
+(GC windows only from every tenth letter, repeats only from every second). Of
+equal ones, the first in the order of the search is used, so the same input gives
+the same strand. A reader does not need to know how a mask was chosen. If no
+choice works, the writer goes down a level, at most three times, and then gives
+up with an error.
+
+### 14.7 Reading
+
+What `helix-dense` does with one or more reads (`reader.rs`):
+
+1. The length of the reads gives the number of groups. The markers show which
+   way round a read is; further reads follow the first by shared 10-letter words,
+   and reads that share too few are dropped.
+2. Several reads are aligned to a draft, vote, and correct the draft, up to three
+   times (`consensus.rs`). Letters that stay doubtful are kept, with odds.
+3. The result is fitted to the frame of 14.4 by adding up all ways in which it
+   could have come from the strand (forward-backward algorithm, `align.rs`). This
+   gives chances for every letter of the strand. Up to 44 letters may be missing
+   or extra at each end; missing ones are simply unknown.
+4. Belief propagation on the code (`ldpc.rs`) repairs the letters and finds each
+   block's mask. While that is not enough, what the code has learned goes back
+   into step 3, up to 30 times. Letters that stay open are worked out from the
+   checks as linear equations. A wrong seed letter gives a whole block the wrong
+   mask; it is found by counting, for each other mask of each block, how many
+   checks would still fail.
+5. A word that passes all checks of 14.5 is tried against the checksum, at most
+   512 words per call. Only a word with the right checksum
+   and a payload that passes 14.2 is returned; anything else is refused. For a
+   damaged word to be accepted, its CRC-32 has to be right by accident: a chance
+   of 1 in 4 billion per word tried, below 1 in 8 million per call.
+
+The checksum protects against damage, not against intent: a program should still
+run with an instruction limit.
+
+### 14.8 Test vectors
+
+The generator started with `0x48454C58` gives `d809ab5f`, `4125802e`,
+`d5272f7e`, `29d6145a`.
+
+With `k` = 4,044 and `m` = 496 (`G` = 20, level 6) the first three information
+letters are in the checks (check, coefficient): (244, 1) (263, 2);
+(394, 3) (196, 2) (229, 1); (91, 2) (372, 3) (391, 3).
+
+The program `IMML R1, 5; LOAD R2, R1; ADD R1, R1, R2; HALT` with the 3-bit data
+2, -1, 0, 3 from address 5 and 1,024 words of memory has the payload
+`12 2a b9 10 12 b9 d4 85 25 c3`. On one group it gets level 15 and the masks 1
+and 2:
+
+```
+TCCGAGGATGTTGCCCTGGCAACGGCAGAACGCTTTCCCAGCGGCAATAGCGACTCACGGTG
+TCAATGGAATTACCGAGTTATGATAGAGGCACCGTTCAGTGCAGTTCCAGCCTTGTGCAGAT
+CTGAAATCAGAACAATCCATATACCGCAACACTTGGCCGACGGAGTAATAGCAACCACGTCC
+AATAACTAGACGGATCAACTGAGGCACAATTCGGAGTCAATCTAACTGGCGTCGACTATAGA
+```
+
+
+### 14.9 Loading
+
+The loader sets the memory to the stored size, writes the data sign-extended to
+16 bits from the base address, then the input from address 0, and runs from
+instruction 0. For a picture the input is one word per pixel, row by row, 0 to
+255, and the answer is in R1 at HALT. An input that would reach into the data is
+refused. Running or jumping out of the program without a HALT is an error here,
+while programs from the older formats still end normally in that case. The
+instruction limit is 5,000,000 unless set.
+
+`examples/digit-dna/` holds a complete example, a network that reads
+handwritten digits.
